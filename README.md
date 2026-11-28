@@ -1,5 +1,7 @@
 # LLM-Powered Data Quality Checker
 
+[![CI](https://github.com/Aymen016/llm-data-quality-checker/actions/workflows/ci.yml/badge.svg)](https://github.com/Aymen016/llm-data-quality-checker/actions/workflows/ci.yml)
+
 Point it at a CSV and it profiles the data, asks an LLM to propose data-quality
 rules, runs those rules deterministically, and prints a pass/fail report — from
 the CLI or a Streamlit dashboard.
