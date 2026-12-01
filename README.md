@@ -90,8 +90,15 @@ llm-data-quality-checker/
 │   ├── rules.py                # Rule schema + the deterministic check engine
 │   ├── report.py               # Runs rules, formats the text report, builds the summary dict
 │   └── runner.py               # check(): orchestrates load -> profile -> propose -> run -> report
+├── benchmark/
+│   ├── datasets.py             # Seeded clean synthetic datasets (customers, orders, sensors)
+│   ├── inject.py               # Labelled defect injection + per-dataset defect specs
+│   ├── evaluate.py             # Cell-level precision / recall / F1 against ground truth
+│   ├── run.py                  # `python -m benchmark.run [--llm]`: LLM vs. baseline_rules()
+│   └── results.md              # Latest benchmark results
 ├── tests/
-│   └── test_rules.py           # Engine tests for every check type (no network / no LLM required)
+│   ├── test_rules.py           # Engine tests for every check type (no network / no LLM required)
+│   └── test_benchmark.py       # Injection ground truth + scoring tests
 ├── data/
 │   ├── customers.csv           # Deliberately messy sample dataset
 │   └── example_llm_rules.json  # Example LLM-proposed ruleset for customers.csv
@@ -179,6 +186,37 @@ pytest
 
 `tests/test_rules.py` exercises the deterministic engine directly — no
 network access or API key required.
+
+## Benchmark: does the LLM actually catch more?
+
+[benchmark/](benchmark/) measures rule quality against known ground truth:
+
+1. Generate three clean, seeded synthetic datasets (`customers`, `orders`,
+   `sensors`, 500 rows each).
+2. Inject labelled defects (nulls, duplicate keys, out-of-range numbers,
+   non-numeric values, category variants, bad formats; 150 in total) and
+   record each corrupted `(row, column)` cell.
+3. Profile the **dirty** data, which is all the checker sees in real use, and
+   propose rules with the LLM and with `baseline_rules()`.
+4. Score at cell level: a cell counts as flagged if any rule on its column
+   marks the row. Report precision, recall and F1 per dataset, a
+   micro-average across all three, and recall broken down by defect kind.
+
+```bash
+python -m benchmark.run                # score baseline + cached LLM rules
+python -m benchmark.run --llm          # call the LLM, cache rules to benchmark/llm_rules/
+python -m benchmark.run --write-data   # also dump clean/dirty CSVs + ground truth
+```
+
+Results are written to [benchmark/results.md](benchmark/results.md). The
+baseline catches only **6%** of injected defects (9/150), all of them
+non-numeric values. It learns its thresholds from the data it is checking:
+an injected `-5` widens the age range, a `USA` joins the allowed country set,
+and one blank or duplicate stops it from proposing `not_null` or `unique` at
+all. A reference row that profiles the *clean* data reaches 85%, which shows
+the gap comes from what the heuristic learns, not from the check engine.
+Closing that gap, by inferring what *should* be true rather than what
+*is*, is the LLM's job. Its rows appear once `--llm` has been run with a key.
 
 ## Extending
 

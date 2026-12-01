@@ -55,6 +55,43 @@ def _sample_violations(col: pd.Series, bad_mask: pd.Series) -> list[dict]:
     return [{"row": int(i) + 2, "value": col.loc[i]} for i in idx]
 
 
+def violation_mask(rule: Rule, df: pd.DataFrame) -> pd.Series:
+    """Boolean Series aligned to df.index: True where a row violates a
+    column-level rule. Blank cells only count for not_null; `unique` flags
+    every occurrence after the first. Not defined for table-level checks."""
+    if rule.check == "row_count_min":
+        raise ValueError("row_count_min is table-level; it has no row mask")
+
+    col = df[rule.column]
+    non_blank = _non_blank_mask(col)
+    mask = pd.Series(False, index=df.index)
+
+    if rule.check == "not_null":
+        return ~non_blank
+
+    nb = col[non_blank]
+    if rule.check == "unique":
+        bad = nb.duplicated()
+    elif rule.check == "range":
+        nums = pd.to_numeric(nb, errors="coerce")
+        lo, hi = rule.params.get("min"), rule.params.get("max")
+        bad = nums.isna()  # unparseable numbers count as violations
+        if lo is not None:
+            bad |= nums < lo
+        if hi is not None:
+            bad |= nums > hi
+    elif rule.check == "allowed_values":
+        bad = ~nb.isin(set(rule.params["values"]))
+    elif rule.check == "regex":
+        pattern = re.compile(rule.params["pattern"])
+        bad = ~nb.map(lambda v: bool(pattern.fullmatch(v)))
+    else:  # pragma: no cover
+        raise ValueError(rule.check)
+
+    mask.loc[bad.index] = bad.astype(bool)
+    return mask
+
+
 def run_rule(rule: Rule, df: pd.DataFrame) -> RuleResult:
     total = len(df)
 
@@ -64,48 +101,8 @@ def run_rule(rule: Rule, df: pd.DataFrame) -> RuleResult:
         return RuleResult(rule, ok, 0 if ok else 1, total,
                           f"rows={total}, required>={need}")
 
-    col = df[rule.column]
-
-    if rule.check == "not_null":
-        bad_mask = col.str.strip() == ""
-        bad = int(bad_mask.sum())
-        violations = _sample_violations(col, bad_mask)
-
-    elif rule.check == "unique":
-        nb = col[_non_blank_mask(col)]
-        bad_mask = nb.duplicated()
-        bad = int(bad_mask.sum())
-        violations = _sample_violations(nb, bad_mask)
-
-    elif rule.check == "range":
-        nb = col[_non_blank_mask(col)]
-        nums = pd.to_numeric(nb, errors="coerce")
-        lo = rule.params.get("min")
-        hi = rule.params.get("max")
-        bad_mask = nums.isna()  # unparseable numbers count as violations
-        if lo is not None:
-            bad_mask |= nums < lo
-        if hi is not None:
-            bad_mask |= nums > hi
-        bad = int(bad_mask.sum())
-        violations = _sample_violations(nb, bad_mask)
-
-    elif rule.check == "allowed_values":
-        allowed = set(rule.params["values"])
-        nb = col[_non_blank_mask(col)]
-        bad_mask = ~nb.isin(allowed)
-        bad = int(bad_mask.sum())
-        violations = _sample_violations(nb, bad_mask)
-
-    elif rule.check == "regex":
-        pattern = re.compile(rule.params["pattern"])
-        nb = col[_non_blank_mask(col)]
-        bad_mask = ~nb.map(lambda v: bool(pattern.fullmatch(v)))
-        bad = int(bad_mask.sum())
-        violations = _sample_violations(nb, bad_mask)
-
-    else:  # pragma: no cover
-        raise ValueError(rule.check)
-
-    return RuleResult(rule, bad == 0, int(bad), total,
+    bad_mask = violation_mask(rule, df)
+    bad = int(bad_mask.sum())
+    violations = _sample_violations(df[rule.column], bad_mask)
+    return RuleResult(rule, bad == 0, bad, total,
                       f"{bad} violating rows", violations)
